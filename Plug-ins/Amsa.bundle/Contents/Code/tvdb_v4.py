@@ -422,7 +422,9 @@ class TvDB4Series(models.Series):
 
     def parse_artwork(self, data):
         tvdb_id = self.id
-        images = {"art": models.new_images(), "posters": models.new_images(), "banners": models.new_images(), "season": models.new_images()}
+        images = {"art": models.new_images(), "posters": models.new_images(), "banners": models.new_images(), "season": models.new_images(),
+                  "logos": models.new_images(), "square_art": models.new_images()}
+        uploads = {settings.TVDB4_ART_SERIES_LOGO: "logos", settings.TVDB4_ART_SERIES_ICON: "square_art"}
         kinds = {settings.TVDB4_ART_SERIES_BACKGROUND: "art", settings.TVDB4_ART_SERIES_POSTER: "posters", settings.TVDB4_ART_SERIES_BANNER: "banners",
                  settings.TVDB4_ART_SEASON_BANNER: "banners"}
         counters = {"art": 2, "posters": 2, "banners": 2}          # id 1 is reserved for the series' main poster
@@ -455,6 +457,12 @@ class TvDB4Series(models.Series):
                 extra.update(facts)
                 models.add_image(images[kind], url, "", os.path.join(settings.TVDB_IMAGES_FOLDER, tvdb_id, kind), thumb, extra)
                 seen.add(url)
+            elif art_type in uploads:
+                # Not downloaded: Plex is given the address (season_editor.apply_upload)
+                kind = uploads[art_type]
+                models.add_image(images[kind], url, "", os.path.join(settings.TVDB_IMAGES_FOLDER, tvdb_id, kind), None,
+                                 {"id": len(images[kind]) + 1, "lang": language, "tvdb_lang": value(artwork, "language") or ""})
+                seen.add(url)
             elif art_type == settings.TVDB4_ART_SEASON_POSTER and value(artwork, "seasonId") in season_numbers:
                 number = str(season_numbers[value(artwork, "seasonId")])
                 season_seen.append(number)
@@ -474,13 +482,18 @@ class TvDB4Series(models.Series):
                 seen.add(url)
         if main_poster and main_poster not in seen:
             models.add_image(images["posters"], main_poster, "", os.path.join(settings.TVDB_IMAGES_FOLDER, tvdb_id, "posters"), None, {"id": 1})
-        self.log_parts.append("artwork %s posters, %s backgrounds, %s banners, %s season posters"
-                              % (len(images["posters"]), len(images["art"]), len(images["banners"]), len(images["season"])))
+        self.log_parts.append("artwork %s posters, %s backgrounds, %s banners, %s season posters, %s logos, %s square"
+                              % (len(images["posters"]), len(images["art"]), len(images["banners"]), len(images["season"]), len(images["logos"]),
+                                 len(images["square_art"])))
         if len(images["art"]) or len(images["posters"]) or len(images["banners"]) or len(images["season"]):
             self.art = images["art"]
             self.posters = images["posters"]
             self.banners = images["banners"]
             self.season = images["season"]
+        if len(images["logos"]):
+            self.logos = images["logos"]
+        if len(images["square_art"]):
+            self.square_art = images["square_art"]
 
 
 class TvDB4Episode(models.Episode):

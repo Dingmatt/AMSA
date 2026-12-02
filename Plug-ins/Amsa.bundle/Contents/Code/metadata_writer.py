@@ -594,7 +594,7 @@ def fill_images(candidates, priority, target, language=None, label="images", lim
         kept = [image for image in images if int(image.get("id")) <= limit]
         if len(kept) < len(images) and kept:
             Log.Debug("MetadataWriter - %s: best %s of %s kept (setting Images: %s)" % (label, len(kept), len(images),
-                      "Most posters per season" if label == "season posters" else "Most show posters, backgrounds and banners"))
+                      "Most posters per season" if label == "season posters" else "Most show images of each kind"))
         images = kept
         if not images:
             # With skip_existing: the best ones are all in Plex already and the rest are over the limit.
@@ -765,6 +765,30 @@ def absolute_matches(missing, nodes, first_season, media, found, quiet=False):
 
 def series_values(season_node, field):
     return season_node.xpath("./%s/*[node()]" % (field))
+
+
+def upload_images(main, field, language, prints):
+    """The show's logos or square art for Plex (field: "Logos" / "Square_Art"), best first, chosen like the show's posters
+       (fill_images): sources from its "Images: Show ... from" setting, "Images: Language and text", the image checks
+       (image_choice) and "Images: Most show images of each kind". Returns [(address, TVDB language code, [PNGs])]: for
+       a JPG, the PNGs in the same language not otherwise used, checked later for the same picture (season_editor.png_version)."""
+    priority = settings.SERIES_PRIORITY.get(field) or []
+    candidates = [x for x in main.xpath("./%s//Image" % (field)) if x.getparent().tag.lower() in priority and x.get("mainUrl")]
+    images = by_priority(candidates, priority, proxy_container_type(), False, language) if candidates else None
+    if not images:
+        return []
+    images = unique_urls(sorted(images, key=lambda x: int(x.get("id"))))
+    images = image_choice.choose(images, season_editor.PLEX_UPLOADS[field][3], prints, settings.IMAGES_MAX, language,
+                                 lambda found: by_priority(found, priority, proxy_container_type(), False, language))
+    if settings.IMAGES_MAX:
+        images = [x for x in images or [] if int(x.get("id")) <= settings.IMAGES_MAX]
+    found = []
+    for image in images or []:
+        address, code = image.get("mainUrl"), image.get("tvdb_lang") or ""
+        pngs = [x.get("mainUrl") for x in candidates if x.get("mainUrl").lower().endswith(".png") and (x.get("tvdb_lang") or "") == code] \
+            if not address.lower().endswith(".png") else []
+        found.append((address, code, pngs))
+    return found
 
 
 # Seasons ##############################################################################################################################################################
@@ -1482,6 +1506,11 @@ def write(root, metadata, anidb_id, tvdb_id, media=None, lang=None, timings=None
             Log.Warn("MetadataWriter - Show %s skipped: %s" % (label, textutil.exception_text()))
     if show_key:
         season_editor.queue_show_images(show_key, written)
+        for field in sorted(season_editor.PLEX_UPLOADS):
+            try:
+                season_editor.queue_upload(show_key, field, upload_images(main, field, language, prints))
+            except Exception:
+                Log.Warn("MetadataWriter - Show %s skipped: %s" % (season_editor.PLEX_UPLOADS[field][3], textutil.exception_text()))
     season_images = season_poster_candidates(root, first_season)
     if season_images and settings.PREFER_POSTER_SETS:
         found = mark_poster_sets(season_images, lazy)

@@ -25,7 +25,7 @@ import inspect
 import logging
 import logging.handlers
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 LOG_NAME = "Plex Media Scanner (AMSA Series Scanner).log"
 
 PY2 = sys.version_info[0] == 2
@@ -330,8 +330,21 @@ class Folder(object):
         self.unknown = UNKNOWN_START
 
 
-def parse(rest, folder, at_root=False):
-    """Season/episode for one normalised filename (show name already removed). None if nothing was found."""
+def bracket_numbers(name):
+    """Plain numbers written in brackets or parentheses, e.g. the absolute number in "Show - 01 (60)"."""
+    found = set()
+    for regex in (BRACKET_RX, PAREN_RX):
+        for match in regex.finditer(to_text(name)):
+            inner = [group for group in match.groups() if group is not None]
+            number = re.match(r"^\s*(\d{1,4})(?:v\d)?\s*$", inner[0] if inner else u"")
+            if number:
+                found.add(int(number.group(1)))
+    return found
+
+
+def parse(rest, folder, at_root=False, bracketed_numbers=()):
+    """Season/episode for one normalised filename (show name already removed). None if nothing was found. Numbers in
+       bracketed_numbers are used only when the name has no other episode number."""
     default_season = folder.folder_season if folder.folder_season is not None else 1
 
     for regex, rule in ((SXXEYY_RX, "SxxEyy"), (NXNN_RX, "NxNN")):
@@ -362,8 +375,9 @@ def parse(rest, folder, at_root=False):
         next_word = VERSION_RX.sub(u"", tokens[next_index].strip(u"-").lower()) if next_index is not None else u""
         title_from = index + 1
 
-        # "Season 2 05" / "S2 - 05": season marker followed by a number; "S2" alone is special 2 (AniDB style)
-        if word in (u"season", u"saison", u"series") and next_word.isdigit() and len(next_word) <= 2:
+        # "Season 2 05" / "S2 - 05": season marker followed by a number; "S2" alone is special 2 (AniDB style).
+        # The number must follow "Season" directly: in "The Final Season - 01", 01 is the episode.
+        if word in (u"season", u"saison", u"series") and next_index == index + 1 and next_word.isdigit() and len(next_word) <= 2:
             season = int(next_word)
             skip.add(next_index)
             continue
@@ -404,12 +418,14 @@ def parse(rest, folder, at_root=False):
             if len(value) == 4 and 1930 <= int(value) <= 2039:
                 strong = False                        # probably a year
             ep2 = int(match.group("ep2")) if match.group("ep2") else None
-            candidates.append((strong, after_dash, index, Parsed(season, int(value), ep2, "number", episode_title(tokens[title_from:]))))
+            bracketed = int(value) in bracketed_numbers
+            candidates.append((strong, after_dash, index, Parsed(season, int(value), ep2, "number", episode_title(tokens[title_from:])), bracketed))
 
     if not candidates:
         return None
-    # Prefer: not a show/common number or a year, then a number right after " - ", then the left-most one
-    candidates.sort(key=lambda c: (0 if c[0] else 1, 0 if c[1] else 1, c[2]))
+    # Prefer: a number outside brackets (an absolute number in "(60)" is a reference, as for Plex's own scanner), then not
+    # a show/common number or a year, then a number right after " - ", then the left-most one
+    candidates.sort(key=lambda c: (1 if c[4:] and c[4] else 0, 0 if c[0] else 1, 0 if c[1] else 1, c[2]))
     best = candidates[0]
     result = best[3]
     result.show = u" ".join(tokens[:best[2]]).strip(u" -")
@@ -418,7 +434,7 @@ def parse(rest, folder, at_root=False):
 
 def parse_file(name, folder, at_root, single_file):
     rest = strip_show(normalise(name), folder.show_simple) if not at_root else normalise(name)
-    result = parse(rest, folder, at_root)
+    result = parse(rest, folder, at_root, bracket_numbers(name))
     if single_file and (result is None or MOVIE_WORDS_RX.search(rest + u" " + folder.show_simple)):
         return Parsed(folder.folder_season if folder.folder_season is not None else 1, 1, None, "single file", u"", rest)
     if result is None and at_root:

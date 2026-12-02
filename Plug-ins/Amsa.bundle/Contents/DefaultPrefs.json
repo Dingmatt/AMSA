@@ -648,7 +648,7 @@
 	},
 	{
 		"id": "ImagesMax",
-		"label": "Images: Most show posters, backgrounds and banners (each)",
+		"label": "Images: Most show images of each kind",
 		"type": "enum",
 		"values": [
 			"10",
@@ -682,6 +682,26 @@
 			"Remove duplicates"
 		],
 		"default": "Keep all"
+	},
+	{
+		"id": "SeriesLogos",
+		"label": "Images: Show logo from",
+		"type": "enum",
+		"values": [
+			"TVDB",
+			"Off"
+		],
+		"default": "TVDB"
+	},
+	{
+		"id": "SeriesSquare_Art",
+		"label": "Images: Show square art from",
+		"type": "enum",
+		"values": [
+			"TVDB",
+			"Off"
+		],
+		"default": "TVDB"
 	},
 	{
 		"id": "SeriesThemes",

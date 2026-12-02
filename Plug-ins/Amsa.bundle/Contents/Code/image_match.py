@@ -55,6 +55,7 @@ SHARDS_MOST = 128                 # Shared files kept in memory (of 4,096); clea
 BLANK_SPREAD, BLANK_SHARE = 10, 0.97   # is_blank: this share of the picture within this many grey levels of its middle level
 SHARDS = {}                       # Shared file name -> {image key: "<hash>:<edges>:<grid>:2" or "failed <time> 2"} (2: the entry format)
 OLD_CHECKED = {}                  # Older-layout files (2 hex) already moved or found missing this run
+OLD_FILES = {"prefixes": None}    # Older-layout files in the folder, listed once ({} = none left; None = not listed yet / couldn't list)
 DIRTY = {}                        # Shared files changed since saved (new fingerprints): saved by fingerprints_flush within
                                   # FLUSH_EVERY, so a busy queue doesn't rewrite them each time
 FLUSH = {"scheduled": False}
@@ -136,20 +137,23 @@ def move_old(prefix):
     """Move an older-layout file (<2 hex>.json, all keys starting with those two characters) into its 16 new files, then
        delete it (call with LOCK held). Newer entries already in the new files win. Checked once per prefix per run."""
     if prefix in OLD_CHECKED:
-        return
+        return False
     OLD_CHECKED[prefix] = True
+    known = old_files()
+    if known is not None and prefix not in known:
+        return False                                       # None left with this prefix: no file to look for
     old = "%s.json" % (prefix)
     try:
         text = downloader.load_stale(old, FOLDER, True)
     except Exception:
         text = None
     if not text:
-        return
+        return False
     try:
         entries = json.loads(text)
     except Exception as e:
         Log.Warn("Images - Couldn't read the older fingerprint file %s (%s): left as it is" % (old, e))
-        return
+        return False
     names = {}
     for key in entries:
         names.setdefault(shard_name(key), []).append(key)
@@ -165,10 +169,28 @@ def move_old(prefix):
                 del DIRTY[name]
     except Exception as e:
         Log.Warn("Images - Couldn't move the fingerprints in %s to the new layout (%s): tried again after a restart" % (old, e))
-        return
+        return False
     remove_cached(old)
     MOVED["files"] = MOVED["files"] + 1
     MOVED["entries"] = MOVED["entries"] + len(entries)
+    return True
+
+
+def old_files():
+    """Prefixes of the older-layout files (<2 hex>.json) in the Fingerprints folder, listed once per run; None if the
+       folder couldn't be listed (then each prefix is looked for on its own)."""
+    if OLD_FILES["prefixes"] is None:
+        try:
+            import os
+            import settings
+            found = {}
+            for name in os.listdir(os.path.join(settings.CACHE_PATH, FOLDER)):
+                if re.match(r"^[0-9a-f]{2}\.json$", name):
+                    found[name[:2]] = True
+            OLD_FILES["prefixes"] = found
+        except Exception:
+            return None
+    return OLD_FILES["prefixes"]
 
 
 MOVED = {"files": 0, "entries": 0, "scheduled": False}
@@ -192,30 +214,26 @@ def move_old_later():
     if MOVED["scheduled"]:
         return
     MOVED["scheduled"] = True
+    if old_files() == {}:
+        return                                             # Nothing left in the older layout: nothing to schedule
     run_later(MOVE_DELAY, fingerprints_move)
 
 
 def fingerprints_move():
-    """Move the next older-layout file, then wait MOVE_GAP; logs once when none are left."""
+    """Move the next older-layout file, then wait MOVE_GAP before the next one; logs once when none are left."""
+    moved = False
     LOCK.acquire()
     try:
-        prefix = None
         for number in range(256):
-            candidate = "%02x" % (number)
-            if candidate not in OLD_CHECKED:
-                prefix = candidate
+            if move_old("%02x" % (number)):
+                moved = True
                 break
-        if prefix is not None:
-            before = MOVED["files"]
-            move_old(prefix)
-            moved = MOVED["files"] > before
     finally:
         LOCK.release()
-    if prefix is None:
-        if MOVED["files"]:
-            Log.Info("Images - Fingerprints moved to the new cache layout: %s from %s older files" % (MOVED["entries"], MOVED["files"]))
-        return
-    run_later(MOVE_GAP if moved else 0.01, fingerprints_move)
+    if moved:
+        run_later(MOVE_GAP, fingerprints_move)
+    elif MOVED["files"]:
+        Log.Info("Images - Fingerprints moved to the new cache layout: %s from %s older files" % (MOVED["entries"], MOVED["files"]))
 
 
 def run_later(delay, function):

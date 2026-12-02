@@ -6,7 +6,7 @@ import os
 import re
 import inspect
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 
 
 # Preferences ##########################################################################################################################################################
@@ -120,7 +120,7 @@ HTTP_HEADERS = {"Accept-Encoding": "gzip",
 
 # Bundle tags: one element per field in Cache/Bundles/*.bundle.xml. Source objects expose the same fields as lower-case attributes.
 SERIES_FIELDS = ["Title", "Original_Title", "Summary", "Originally_Available_At", "Rating", "Studio", "Countries", "Duration", "Genres", "Tags", "Collections", "Content_Rating",
-                 "Roles", "Art", "Posters", "Banners", "Season", "Themes", "Links"]
+                 "Roles", "Art", "Posters", "Banners", "Logos", "Square_Art", "Season", "Themes", "Links"]
 EPISODE_FIELDS = ["Title", "Summary", "Originally_Available_At", "Rating", "Absolute_Index", "Writers", "Directors", "Producers", "Thumbs"]
 
 
@@ -294,6 +294,8 @@ TVDB4_ART_SERIES_POSTER = 2
 TVDB4_ART_SERIES_BACKGROUND = 3
 TVDB4_ART_SEASON_BANNER = 6                                         # Season-wide banners, listed with the series banners
 TVDB4_ART_SEASON_POSTER = 7
+TVDB4_ART_SERIES_LOGO = 23                                          # ClearLogo (transparent title logo)
+TVDB4_ART_SERIES_ICON = 5                                           # Icon: square, 1024x1024 (Plex's square art)
 TVDB4_CREW_CACHE = 14 * 24 * 3600                                   # Episode writers/directors (one request per episode) are re-checked every 2 weeks
 TVDB4_ARTWORK_URL = "https://artworks.thetvdb.com"                # Prefix for v4 image paths given without a host
 TVDB4_SEARCH_TIMEOUT = 10                                           # Searches must not keep Plex waiting long
@@ -413,6 +415,10 @@ def source_plan():
     names = [[TVDB_LANGUAGE_NAMES.get(code, code) for code in codes] for codes in (TVDB4_LANGUAGES, TVDB4_EPISODE_LANGUAGES)]
     lines.append("Sources - TVDB text languages (each tried in turn where TVDB has no translation): show and seasons %s; episodes %s"
                  % (" > ".join(names[0]), " > ".join(names[1])))
+    for field_name, label in (("Logos", "logos"), ("Square_Art", "square art")):
+        if SERIES_PRIORITY.get(field_name):
+            lines.append("Sources - Show %s: %s, chosen like the show's posters, a PNG of the same picture over a JPG, sent to Plex after each update"
+                         % (label, " > ".join([x.upper() for x in SERIES_PRIORITY[field_name]])))
     lines.append("Sources - Image order: %s" % ({"language": "library language > textless > others", "textless": "textless > library language > others",
                                                  "site": "source order only"}[IMAGE_ORDER]))
     if IMAGE_LANGUAGES == "textless":

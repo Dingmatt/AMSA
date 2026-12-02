@@ -2,7 +2,7 @@
 
 Plex Web can't unlock a poster, background or banner once one is picked. Saving the settings with this ticked:
   1. switches the setting off again (and reads it back), so the next save doesn't repeat it;
-  2. unlocks the poster, background and banner of every show, and the poster and background of every season, in each
+  2. unlocks the poster, background, banner, logo and square art of every show, and the poster and background of every season, in each
      library that uses AMSA (Plex's edit API, as for one show);
   3. saves the list of shows unlocked (Cache/unlock-pending.json, kept over a restart). Each show's next update counts
      none of its images as picked in Plex (uploads and earlier picks included), so every list follows the settings,
@@ -68,7 +68,7 @@ def unlock_library():
         stopped = False
         for section in sections:
             key = section.get("key")
-            for kind, fields in ((2, "thumb.locked=0&art.locked=0&banner.locked=0"), (3, "thumb.locked=0&art.locked=0")):
+            for kind, fields in ((2, "thumb.locked=0&art.locked=0&banner.locked=0&clearLogo.locked=0&squareArt.locked=0"), (3, "thumb.locked=0&art.locked=0")):
                 for item in ([] if stopped else listing(key, kind)):
                     try:
                         season_editor.plex_request("/library/sections/%s/all?type=%s&id=%s&%s" % (key, kind, item.get("ratingKey"), fields), "PUT")

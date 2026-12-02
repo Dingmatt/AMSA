@@ -50,6 +50,8 @@ class Series():
         self.art = None
         self.posters = None
         self.banners = None
+        self.logos = None                   # TVDB v4 only: show logos (each <Image> carries TVDB's language code as tvdb_lang)
+        self.square_art = None              # TVDB v4 only: square artwork (TVDB's icons), as logos
         self.season = None
         self.themes = None
         self.links = None

@@ -30,6 +30,7 @@ LOCK = new_lock()
 PENDING = {}                     # show rating key -> {plex season number (str): (title or None, summary or None, [source summaries])}
 POSTERS_PENDING = {}             # show rating key -> [plex season numbers AMSA wrote posters for]
 SHOW_IMAGES_PENDING = {}         # show rating key -> ["posters", "art", "banners"] AMSA wrote
+UPLOADS_PENDING = {}             # show rating key -> {"Logos" / "Square_Art": [(address, TVDB language code, [PNG addresses])]}
 PICKS_PENDING = {}               # show rating key -> [(item key, endpoint, [keys your pick may be listed under], label, [its 40-digit names])]
 SCHEDULED = {}                   # show rating keys with a season_titles run scheduled
 UNLOCK_WORD = "unlock-images"    # In a manual search (Fix Match): unlock the images of the show then matched
@@ -72,14 +73,14 @@ def resetting(show_key):
 
 
 def unlock_images(show_key):
-    """Unlock the show's poster, background and banner and each season's poster and background in Plex (Plex Web can't),
-       so they follow AMSA's settings again. Same edit API as the season titles. Returns the number of items unlocked."""
+    """Unlock the show's poster, background, banner, logo and square art and each season's poster and background in Plex (Plex Web
+       can't), so they follow AMSA's settings again. Same edit API as the season titles. Returns the number of items unlocked."""
     show = (tvdb_v4.parse_json(plex_request("/library/metadata/%s" % (show_key))).get("MediaContainer") or {})
     section = show.get("librarySectionID") or ((show.get("Metadata") or [{}])[0]).get("librarySectionID")
     if not section:
         Log.Warn("Seasons - Couldn't unlock the images: Plex didn't say which library item %s is in" % (show_key))
         return 0
-    plex_request("/library/sections/%s/all?type=2&id=%s&thumb.locked=0&art.locked=0&banner.locked=0" % (section, show_key), "PUT")
+    plex_request("/library/sections/%s/all?type=2&id=%s&thumb.locked=0&art.locked=0&banner.locked=0&clearLogo.locked=0&squareArt.locked=0" % (section, show_key), "PUT")
     unlocked = 1
     children = (tvdb_v4.parse_json(plex_request("/library/metadata/%s/children" % (show_key))).get("MediaContainer") or {})
     for item in children.get("Metadata", []) or []:
@@ -114,6 +115,19 @@ def queue_show_images(show_key, kinds):
     LOCK.acquire()
     try:
         SHOW_IMAGES_PENDING[str(show_key)] = kinds[:]
+    finally:
+        LOCK.release()
+    schedule(str(show_key))
+
+
+def queue_upload(show_key, field, images):
+    """The show's logos or square art AMSA chose (field: "Logos" / "Square_Art"), best first: [(address, TVDB language
+       code, [PNGs of the same language])], given to Plex once the update is applied (apply_upload)."""
+    if not show_key or not images:
+        return
+    LOCK.acquire()
+    try:
+        UPLOADS_PENDING.setdefault(str(show_key), {})[field] = images
     finally:
         LOCK.release()
     schedule(str(show_key))
@@ -399,6 +413,8 @@ def apply_show(show_key):
         posters = POSTERS_PENDING.pop(show_key, None)
         show_images = SHOW_IMAGES_PENDING.pop(show_key, None)
         picks = PICKS_PENDING.pop(show_key, None)
+        uploads = UPLOADS_PENDING.pop(show_key, None) or {}
+        reset = resetting(show_key)
         RESETS.pop(show_key, None)
         SCHEDULED.pop(show_key, None)
     finally:
@@ -407,6 +423,11 @@ def apply_show(show_key):
         restore_picks(picks)
     if show_images:
         remember_show_images(show_key, show_images)
+    for field in sorted(uploads):
+        try:
+            apply_upload(show_key, field, uploads[field], reset)
+        except Exception:
+            Log.Warn("Images - Item %s's %s not sent to Plex: %s" % (show_key, PLEX_UPLOADS[field][3], textutil.exception_text()))
     if not seasons and not posters:
         return
     try:
@@ -476,3 +497,95 @@ def apply_season(section, item, wanted):
             downloader.save_file(tvdb_v4.dump_json(memory), "%s.json" % (season_key), "Seasons")
         except Exception as e:
             Log.Debug("Seasons - Couldn't remember season %s: %s" % (season_key, e))
+
+
+# Images a legacy agent can't write, given to Plex through its own upload (what Plex Web's "Upload from URL" does).
+# bundle field -> (Plex's list endpoint, its select endpoint and lock field, memory prefix, name in the log)
+PLEX_UPLOADS = {"Logos": ("clearLogos", "clearLogo", "logo", "logos"), "Square_Art": ("squareArts", "squareArt", "square", "square art")}
+
+
+PNG_CHECKS_MOST = 4               # PNGs compared with a JPG pick, at most (each looked at once through Plex's resizer, then cached)
+
+
+def png_version(url, pngs):
+    """A PNG among pngs that is the same picture as the JPG at url (image_match fingerprints, through Plex's resizer and
+       cached), else url. Same artwork with a transparent background instead of a solid one counts."""
+    import image_match
+    prints = {}
+    for address in [url] + pngs[:PNG_CHECKS_MOST]:
+        value, known = image_match.cached(address)
+        if value is None and not known:
+            value = image_match.work_out(address)
+        prints[address] = value
+    if prints[url] is None:
+        return url
+    for address in pngs[:PNG_CHECKS_MOST]:
+        if prints[address] is not None and image_match.same_artwork(prints[url], prints[address]):
+            Log.Debug("Images - %s is the same picture as %s: the PNG is used" % (address, url))
+            return address
+    return url
+
+
+def apply_upload(show_key, field, images, reset=False):
+    """Give Plex the show's logos or square art AMSA chose, best first (a JPG swapped for a PNG of the same picture,
+       png_version), the best one selected: each new one with POST /library/metadata/<show>/<list>?url=<address>, then
+       PUT .../<single>?url=<entry> selects. Same rules as the show's posters: one AMSA didn't select (your pick, locked
+       or not, or a local file) is left alone, unless the show's images were just unlocked (reset).
+       Cache/Seasons/<show>.json remembers the entry AMSA selected and the entry each address became, so nothing is
+       uploaded twice. Plex has no way to remove an upload, so ones no longer chosen stay in Plex's list."""
+    listing, single, prefix, name = PLEX_UPLOADS[field]
+    details = (tvdb_v4.parse_json(plex_request("/library/metadata/%s" % (show_key))).get("MediaContainer") or {})
+    locked = [x for x in ((details.get("Metadata") or [{}])[0]).get("Field") or []
+              if x.get("name") == single and str(x.get("locked")).lower() in ("1", "true")]
+    memory = remembered(show_key)
+    uploads = memory.get(prefix + "_uploads") or {}
+    last = memory.get(prefix + "_key")
+    listed = images_of(show_key, listing)
+    selected = selected_poster(show_key, listing, listed)
+    current = selected.get("ratingKey") if selected is not None else None
+    Log.Debug("Images - Item %s's %s: Plex lists %s, shows %s%s; AMSA's last: %s"
+              % (show_key, name, len(listed), current or "none", " (locked)" if locked else "", last or "none"))
+    if current and current != last and not reset:
+        # A lock with nothing shown protects nothing (Plex reported these locked on a show that never had one): only a pick is kept
+        Log.Info("Images - Show %s left as they are: %s" % (name, "locked in Plex" if locked else "you chose another one in Plex" if last
+                 else "Plex shows one AMSA didn't select"))
+        return
+    known = [x.get("ratingKey") for x in listed if x.get("ratingKey")]
+    keys = []
+    added = 0
+    done = []
+    for url, language, pngs in images:
+        if pngs:
+            url = png_version(url, pngs)
+        if url in done:
+            continue                                       # A JPG swapped for a PNG that is also in the list
+        done.append(url)
+        if uploads.get(url) in known:
+            keys.append(uploads[url])
+            continue
+        plex_request("/library/metadata/%s/%s?url=%s" % (show_key, listing, quote(url)), "POST")
+        listed = images_of(show_key, listing)
+        new = [x.get("ratingKey") for x in listed if x.get("ratingKey") and x.get("ratingKey") not in known]
+        known.extend(new)
+        if new:
+            uploads[url] = new[0]
+            keys.append(new[0])
+            added += 1
+        else:
+            Log.Debug("Images - Plex added nothing to the show's %s for %s" % (name, url))
+    target = keys[0] if keys else None
+    selected = selected_poster(show_key, listing, listed)
+    if target and (selected is None or selected.get("ratingKey") != target):
+        plex_request("/library/metadata/%s/%s?url=%s" % (show_key, single, quote(target)), "PUT")
+        selected = selected_poster(show_key, listing)
+    shown = selected.get("ratingKey") if selected is not None else None
+    memory[prefix + "_key"] = shown
+    memory[prefix + "_uploads"] = {}
+    for address in uploads:
+        if uploads[address] in known:
+            memory[prefix + "_uploads"][address] = uploads[address]
+    downloader.save_file(tvdb_v4.dump_json(memory), "%s.json" % (show_key), "Seasons")
+    language_name = settings.TVDB_LANGUAGE_NAMES.get(images[0][1], images[0][1] or "no language")
+    if added or shown != current:
+        Log.Info("Images - Show %s: %s in Plex (%s new), %s" % (name, len(keys), added, ("the best selected (%s)" % (language_name))
+                 if shown and shown == target else "but Plex shows %s, not the best" % (shown or "none")))
